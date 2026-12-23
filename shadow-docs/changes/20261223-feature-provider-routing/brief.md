@@ -4,7 +4,7 @@
   "name": "20261223-feature-provider-routing",
   "type": "feature",
   "scope": "cli-infrastructure",
-  "status": "reviewed",
+  "status": "published",
   "baseBranch": "main",
   "branch": "feature/20261223-feature-provider-routing",
   "files": [
@@ -29,8 +29,8 @@
     "repository": "stack-wuh/shadow-dev-cli",
     "issue": 82,
     "issueUrl": "https://github.com/stack-wuh/shadow-dev-cli/issues/82",
-    "pullRequest": null,
-    "pullRequestUrl": null
+    "pullRequest": 83,
+    "pullRequestUrl": "https://github.com/stack-wuh/shadow-dev-cli/pull/83"
   },
   "review": {
     "conclusion": "passed",
@@ -39,7 +39,7 @@
   },
   "workflow": {
     "operation": null,
-    "checkpoint": "issue:82",
+    "checkpoint": "pr:83",
     "planHash": "ef7cd49db08a02b8f1017f13c26e34082b7060016f3f9502b0466c926e9e2699",
     "updatedAt": null,
     "lastError": null,
