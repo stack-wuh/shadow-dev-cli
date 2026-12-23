@@ -4,7 +4,7 @@
   "name": "20261223-feature-provider-routing",
   "type": "feature",
   "scope": "cli-infrastructure",
-  "status": "published",
+  "status": "archived",
   "baseBranch": "main",
   "branch": "feature/20261223-feature-provider-routing",
   "files": [
@@ -34,16 +34,16 @@
   },
   "review": {
     "conclusion": "passed",
-    "verifiedCommit": "baf1a507e9117febb768091508efcabbee728d8d",
-    "verifiedAt": "2026-12-23T02:55:37.803Z"
+    "verifiedCommit": "5197b12d682a4f2d43c382f4f96a93211a32b593",
+    "verifiedAt": "2026-12-23T03:34:51.743Z"
   },
   "workflow": {
     "operation": null,
-    "checkpoint": "pr:83",
-    "planHash": "ef7cd49db08a02b8f1017f13c26e34082b7060016f3f9502b0466c926e9e2699",
+    "checkpoint": "merged-pr:83",
+    "planHash": "478b8f1cd2d1287f1dd6a00667869721f18f656d6036925fb3f2c2ddf98e7224",
     "updatedAt": null,
     "lastError": null,
-    "worktree": "D:\\works\\_worktrees\\shadow-dev-cli\\20261223-feature-provider-routing",
+    "worktree": null,
     "issuePlan": {
       "title": "[feature] 增加 provider 路由与 GitLab 占位响亮阻塞",
       "titleRaw": "增加 provider 路由与 GitLab 占位响亮阻塞",
@@ -79,7 +79,7 @@
   "knowledge": {
     "action": "更新",
     "target": "shadow-docs/knowledge/cli-output-contract.md",
-    "reason": "provider 路由契约与 GITLAB_PROVIDER_NOT_IMPLEMENTED 错误面已由 8 条新用例与 139/139 npm test 钉住，知识卡已同步更新"
+    "reason": "合并后 main 上重跑 review：provider 路由契约与 GITLAB_PROVIDER_NOT_IMPLEMENTED 已随 PR #83 合入，GitHub Actions 九项检查全绿，知识卡已同步"
   }
 }
 ---
