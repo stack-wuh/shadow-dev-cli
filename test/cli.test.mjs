@@ -1997,3 +1997,149 @@ test('release execute 缺凭证时不落提交（避免已提交未推送的半�
   const after = execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
   assert.equal(after, before, '缺凭证失败不得留下任何本地提交')
 })
+
+// ---- 20261223-feature-provider-routing：provider 路由与 GitLab 占位 ----
+
+const GITLAB_ERROR = 'GITLAB_PROVIDER_NOT_IMPLEMENTED'
+
+function setOrigin(root, url) {
+  let has = false
+  try { execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: root, stdio: 'ignore' }); has = true } catch {}
+  execFileSync('git', ['remote', has ? 'set-url' : 'add', 'origin', url], { cwd: root })
+}
+
+test('provider routing: detectProvider maps remote host and brief repository fallback', async () => {
+  const { detectProvider } = await import('../lib/provider.mjs')
+  assert.equal(detectProvider('git@github.com:owner/repo.git', null), 'github')
+  assert.equal(detectProvider('https://github.com/owner/repo.git', 'other/repo'), 'github')
+  assert.equal(detectProvider('git@gitlab.com:group/proj.git', null), 'gitlab')
+  assert.equal(detectProvider('https://gitlab.example.com/group/proj.git', 'owner/repo'), 'gitlab')
+  assert.equal(detectProvider('git@gitlab.com:group/proj.git', 'owner/repo'), 'gitlab')
+  assert.equal(detectProvider('https://example.com/owner/repo.git', null), null)
+  assert.equal(detectProvider(null, null), null)
+  assert.equal(detectProvider('/tmp/bare/remote.git', 'owner/repo'), 'github')
+  assert.equal(detectProvider('', 'owner/repo'), 'github')
+})
+
+test('GitLab origin: every routed plan command returns GITLAB_PROVIDER_NOT_IMPLEMENTED with zero API requests and untouched brief', () => {
+  const api = apiStub([])
+  const origins = ['git@gitlab.com:group/proj.git', 'https://gitlab.example.com/group/proj.git']
+  const env = { GITHUB_TOKEN: 'token', SHADOW_GITHUB_API_URL: api.url }
+  try {
+    for (const origin of origins) {
+      for (const repo of ['owner/repo', null]) {
+        const cases = [
+          { name: 'issue', args: ['issue', 'plan', '--name', 'sample', '--json'] },
+          { name: 'release', args: ['release', 'plan', '--name', 'sample', '--files', 'shadow-docs/changes/sample/brief.md', '--message', 'feat: sample', '--title', 'Sample PR', '--body', '## 变更\n- sample', '--json'] },
+          { name: 'publish', args: ['publish', 'plan', '--name', 'sample', '--title', 'Feature', '--body', 'Details', '--json'] },
+          { name: 'reconcile', args: ['reconcile', 'plan', '--name', 'sample', '--json'] },
+          { name: 'archive', args: ['archive', 'plan', '--name', 'sample', '--json'] },
+          { name: 'inspect', args: ['pr', 'inspect', '--name', 'sample', '--json'] },
+        ]
+        for (const c of cases) {
+          const root = fixture()
+          setOrigin(root, origin)
+          updateBrief(root, data => {
+            data.github.repository = repo
+            data.github.pullRequest = 7
+            data.branch = 'feat/sample'
+            data.review = { conclusion: 'passed', verifiedCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(), verifiedAt: 'now' }
+          })
+          const briefPath = join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')
+          const before = readFileSync(briefPath, 'utf8')
+          const result = run(c.args, root, env)
+          assert.notEqual(result.status, 0, `${origin} ${c.name} must fail`)
+          assert.equal(result.status, 1, `${origin} ${c.name} exit code`)
+          assert.equal(result.stdout.trim().split(/\r?\n/).length, 1, `${origin} ${c.name} stdout must be single-line JSON`)
+          const parsed = JSON.parse(result.stdout)
+          assert.equal(parsed.ok, false, `${origin} ${c.name} ok`)
+          assert.equal(parsed.error.code, GITLAB_ERROR, `${origin} ${c.name} code`)
+          assert.match(parsed.error.message, /GitLab/i, `${origin} ${c.name} message`)
+          assert.equal(readFileSync(briefPath, 'utf8'), before, `${origin} ${c.name} must not rewrite brief`)
+        }
+      }
+    }
+    assert.equal(api.requests().length, 0, 'GitLab placeholder must not issue API requests')
+  } finally { api.close() }
+})
+
+test('GITLAB_PROVIDER_NOT_IMPLEMENTED keeps its machine code and has zh/en human hints', async () => {
+  const { hint } = await import('../lib/i18n.mjs')
+  const zh = hint('zh', GITLAB_ERROR), en = hint('en', GITLAB_ERROR)
+  assert.notEqual(zh, GITLAB_ERROR)
+  assert.notEqual(en, GITLAB_ERROR)
+  assert.match(zh, /GitLab/)
+  assert.match(en, /GitLab/i)
+  assert.match(zh, /[\u4e00-\u9fff]/, 'zh hint must be localized')
+  assert.notEqual(zh, en)
+})
+
+test('provider isolation: GitLab placeholder does not import GitHub, GitHub provider does not reference GitLab', async () => {
+  const root = dirname(CLI)
+  const ghSrc = readFileSync(join(root, 'lib', 'providers', 'github.mjs'), 'utf8')
+  const glSrc = readFileSync(join(root, 'lib', 'providers', 'gitlab.mjs'), 'utf8')
+  assert.doesNotMatch(ghSrc, /gitlab/i)
+  assert.doesNotMatch(glSrc, /github\.mjs|providers\/github|api\.github\.com|node:https/)
+  assert.match(readFileSync(join(root, 'lib', 'github.mjs'), 'utf8'), /export \* from '\.\/providers\/github\.mjs'/)
+})
+
+test('steps.pushAndOpenPr routes through providerFor and blocks GitLab before any push or PR request', async () => {
+  const root = fixture()
+  setOrigin(root, 'git@gitlab.com:group/proj.git')
+  const { brief } = await import('../lib/brief.mjs')
+  const { pushAndOpenPr } = await import('../lib/steps.mjs')
+  const b = brief(root, 'sample')
+  b.data.branch = 'feat/sample'
+  const briefPath = join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')
+  const before = readFileSync(briefPath, 'utf8')
+  const saved = process.env.GIT_SSH_COMMAND
+  process.env.GIT_SSH_COMMAND = 'git-no-such-ssh-command'
+  try {
+    await assert.rejects(
+      () => pushAndOpenPr(root, { repository: 'owner/repo', branch: 'feat/sample', baseBranch: 'main', title: 't', body: 'b' }, b),
+      e => e.code === GITLAB_ERROR && e.status === 1,
+    )
+  } finally {
+    if (saved === undefined) delete process.env.GIT_SSH_COMMAND
+    else process.env.GIT_SSH_COMMAND = saved
+  }
+  assert.equal(readFileSync(briefPath, 'utf8'), before)
+  assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8' }).trim(), 'main')
+})
+
+test('GitHub origin without brief repository resolves owner/repo from the remote', () => {
+  const root = fixture()
+  setOrigin(root, 'https://github.com/acme/app.git')
+  updateBrief(root, data => { data.branch = 'feat/sample' })
+  const planned = run(['publish', 'plan', '--name', 'sample', '--title', 'Feature', '--body', 'Details', '--json'], root)
+  assert.equal(planned.status, 0, planned.stderr)
+  assert.equal(JSON.parse(planned.stdout).data.repository, 'acme/app')
+})
+
+test('explicit brief.github.repository keeps GitHub routing on non-GitHub remotes and without origin', () => {
+  for (const origin of [null, 'https://example.com/owner/repo.git']) {
+    const root = fixture()
+    if (origin) setOrigin(root, origin)
+    updateBrief(root, data => { data.github.repository = 'owner/repo' })
+    const planned = run(['publish', 'plan', '--name', 'sample', '--title', 'Feature', '--body', 'Details', '--json'], root)
+    assert.equal(planned.status, 0, `${origin || 'no-origin'}: ${planned.stderr}`)
+    assert.equal(JSON.parse(planned.stdout).data.repository, 'owner/repo')
+  }
+})
+
+test('undecidable remote: no origin or a non-GitHub host without brief repository still fails GITHUB_REPOSITORY_REQUIRED', () => {
+  for (const origin of [null, 'https://example.com/owner/repo.git']) {
+    const root = fixture()
+    if (origin) setOrigin(root, origin)
+    const briefPath = join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')
+    const before = readFileSync(briefPath, 'utf8')
+    const result = run(['issue', 'plan', '--name', 'sample', '--json'], root)
+    assert.equal(result.status, 1, `${origin || 'no-origin'}: ${result.stderr}`)
+    assert.equal(result.stdout.trim().split(/\r?\n/).length, 1)
+    const out = JSON.parse(result.stdout)
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'GITHUB_REPOSITORY_REQUIRED')
+    assert.match(out.error.message, /GITHUB_REPOSITORY_REQUIRED/)
+    assert.equal(readFileSync(briefPath, 'utf8'), before)
+  }
+})

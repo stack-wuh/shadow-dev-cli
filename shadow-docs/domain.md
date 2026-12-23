@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | `cli-infrastructure` | brief 生命周期、workspace 归属、plan/execute 凭证链、双通道输出面 | ← `workflow-governance`（内容包经能力契约驱动）；→ 三宿主与项目仓 | `cli.mjs`, `lib/`, `test/cli.test.mjs` | brief / frontmatter / planHash / norm / 归属树 / workspace 迁移 / 零 dirty / stdout 契约 |
 | `install-distribution` | 执行层自身的安装、shim、指针文件、产物物化与宿主绑定 | ← `workflow-governance` 的产物轨；→ `~/.local/share` 安装态与宿主目录 | `scripts/bootstrap.sh`, `scripts/install-cli.sh`, `scripts/pack.mjs`, `lib/domains/workflow.mjs`, `lib/domains/bind.mjs` | CURRENT/PREVIOUS/LINK 指针 / shim / sidecar / requiresCommands / ARTIFACT_INCOMPATIBLE / missingCommands |
-| `github-integration` | GitHub 侧写操作：issue 渲染、PR 复用、合并校验、归档触发 | ← `cli-infrastructure` 的凭证链；→ api.github.com | `lib/github.mjs`, `lib/issue-render.mjs`, `lib/domains/issue.mjs`, `lib/domains/publish.mjs`, `lib/domains/archive.mjs` | issuePlan / bodySha256 / 机器通道 / PR 复用 / PR_NOT_MERGED |
+| `github-integration` | 代码托管侧写操作：issue 渲染、PR 复用、合并校验、归档触发；按 origin 路由 provider（GitHub 实现 / GitLab 占位） | ← `cli-infrastructure` 的凭证链；→ api.github.com（当前仅 GitHub） | `lib/provider.mjs`, `lib/providers/github.mjs`, `lib/providers/gitlab.mjs`, `lib/github.mjs`, `lib/issue-render.mjs`, `lib/domains/issue.mjs`, `lib/domains/publish.mjs`, `lib/domains/archive.mjs` | issuePlan / bodySha256 / 机器通道 / PR 复用 / PR_NOT_MERGED / provider 路由 / GITLAB_PROVIDER_NOT_IMPLEMENTED |
 
 ## 横切实践
 
@@ -30,6 +30,7 @@
 - 概念定义唯一来源：内容包 `norms/domain-model.md`；本页只登记归属与关系。
 - **归属树 owning tree**：任一时刻决定「按 `--name` 去哪棵树读 brief」的那棵树，主工作区与某 worktree 互斥（详见 `shadow-docs/knowledge/worktree-brief-relocation.md`）。
 - **载体豁免 carrier exclusion**：brief 作为 CLI 管理载体不计入工作区脏改动。
+- **provider 路由 provider routing**：网络类命令先按 `origin` 主机名选 provider——`github.com` → GitHub；主机名含 `gitlab` → GitLab 占位（优先于 `brief.github.repository`，plan 即 `GITLAB_PROVIDER_NOT_IMPLEMENTED`，exit 1、零 API 请求、不写 brief）；其他主机或缺失 → `brief.github.repository` 显式有值才回落 GitHub，否则 `GITHUB_REPOSITORY_REQUIRED`。
 
 ## 维护规则
 

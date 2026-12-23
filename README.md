@@ -63,6 +63,8 @@ shadow-dev workflow unlink --confirm                                    # 移除
 
 前置：git 仓库；网络类命令（issue / publish / release / archive）需要 GitHub 凭证——`export GH_TOKEN="$(gh auth token)"` 或设置 `GITHUB_TOKEN`。
 
+Provider 路由：网络类命令先读 `origin` remote 主机名——`github.com` 走 GitHub provider；主机名含 `gitlab`（如 `git@gitlab.com:group/proj.git`、`https://gitlab.example.com/group/proj.git`）走 GitLab 占位，plan 立即返回 `GITLAB_PROVIDER_NOT_IMPLEMENTED`（退出码 1，不发任何 API 请求、不改写 brief，即使 `brief.github.repository` 有值也不回落 GitHub）；origin 缺失或其他主机（含本地 bare 路径）时，仅当 `brief.github.repository` 显式有值才回落 GitHub，否则报 `GITHUB_REPOSITORY_REQUIRED`。当前仅 GitHub provider 可用，不提供 `--provider` 参数或配置键。
+
 一个变更的完整生命周期（**所有写命令都要 `--confirm`**）：
 
 ```bash
@@ -211,7 +213,7 @@ shadow-dev issue execute --name <名称> --confirm
 | 码 | 含义 | 典型错误码 |
 |----|------|-----------|
 | 0 | 成功 | — |
-| 1 | 输入/校验错误 | `PLAN_HASH_INVALID`、`BRIEF_NOT_FOUND`、`NAME_REQUIRED`、`TASKS_NOT_COMPLETE`、`REVIEW_NOT_PASSED`、`PR_NOT_MERGED`、`ARTIFACT_INVALID`、`ARTIFACT_INCOMPATIBLE`、`UNMANAGED_TARGET`、`BLOG_FILE_NOT_FOUND`、`BLOG_TITLE_REQUIRED` |
+| 1 | 输入/校验错误 | `PLAN_HASH_INVALID`、`BRIEF_NOT_FOUND`、`NAME_REQUIRED`、`TASKS_NOT_COMPLETE`、`REVIEW_NOT_PASSED`、`PR_NOT_MERGED`、`ARTIFACT_INVALID`、`ARTIFACT_INCOMPATIBLE`、`UNMANAGED_TARGET`、`BLOG_FILE_NOT_FOUND`、`BLOG_TITLE_REQUIRED`、`GITLAB_PROVIDER_NOT_IMPLEMENTED`、`GITHUB_REPOSITORY_REQUIRED` |
 | 2 | 缺少确认或凭证 | `CONFIRMATION_REQUIRED`、`PLAN_HASH_REQUIRED`、`BLOG_FILE_REQUIRED`、`AMEND_INPUT_REQUIRED` |
 | 3 | 外部系统失败 | `GITHUB_TOKEN_REQUIRED`、`GITHUB_API_ERROR`、`API_TIMEOUT`、`GIT_PUSH_FAILED`、`DOWNLOAD_FAILED`、`RELEASE_NOT_FOUND` |
 | 4 | 不支持的操作 | `UNSUPPORTED_OPERATION`（如 `git add .`、绝对路径） |
@@ -288,6 +290,7 @@ bash scripts/install-cli.sh unlink                     # 移除 CLI 的 LINK
 | `PLAN_HASH_REQUIRED` | 先运行同命令的 plan |
 | `PLAN_HASH_INVALID` | plan 之后输入变了,重跑 plan |
 | `GITHUB_TOKEN_REQUIRED` | `export GH_TOKEN="$(gh auth token)"` |
+| `GITLAB_PROVIDER_NOT_IMPLEMENTED` | `origin` 指向 GitLab 仓库而 GitLab provider 尚未实现；当前请改用 GitHub 仓库，本 CLI 不会回落到 GitHub API |
 | `WORKFLOW_NOT_INSTALLED` | 先跑 workflow plan + execute,或直接跑 bootstrap |
 | `ADAPTERS_MISSING` | workflow 产物过旧（< v6.3.1）,更新产物 |
 | `ARTIFACT_INCOMPATIBLE` | 产物声明的 `requiresCommands` 当前 CLI 不提供（内容比 CLI 新）;先升级 CLI 再重新 `workflow plan`——拒绝发生在落盘前,`CURRENT`/`PREVIOUS`/`LINK` 与已装版本都不会被改动 |
