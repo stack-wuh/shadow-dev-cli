@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { platform, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1365,132 +1365,405 @@ const WT_HOME = () => fakeHomeWithConfig({})
 // fixture 的 brief 是未跟踪文件——这正是「刚立项」的真实状态：worktree add 从基线派生的新树里没有它。
 // 唯一真相必须随 workspace 迁移；复制会留下两份可各自演进的受管状态（数据分裂）。
 const briefOf = (tree, name) => JSON.parse(readFileSync(join(tree, 'shadow-docs', 'changes', name, 'brief.md'), 'utf8').match(/---\r?\n([\s\S]*?)\r?\n---/)[1])
+const wtRoot = root => join(root, '.worktree')
+const changeWt = (root, n = 'sample') => join(wtRoot(root), n)
+const taskWt = (root, t) => join(wtRoot(root), `wt-${t}`)
+const worktreeOk = (r) => { assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
+const worktreeError = (r, code, status = 1) => {
+  assert.equal(r.status, status, r.stderr)
+  const j = JSON.parse(r.stdout)
+  assert.equal(j.ok, false)
+  assert.equal(j.error.code, code)
+  return j.error
+}
+const gitText = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+const headOf = root => gitText(root, ['rev-parse', 'HEAD'])
+function createTaskWt(root, task, base, env = WT_HOME()) {
+  const p = run(['worktree', 'plan', '--task', task, '--base', base, '--json'], root, env)
+  assert.equal(p.status, 0, p.stderr)
+  const e = run(['worktree', 'execute', '--task', task, '--base', base, '--plan-hash', JSON.parse(p.stdout).planHash, '--confirm', '--json'], root, env)
+  assert.equal(e.status, 0, e.stderr)
+  return JSON.parse(e.stdout).data
+}
+const SETUP_OK = [
+  "import { existsSync, writeFileSync } from 'node:fs'",
+  "console.log('setup-stdout')",
+  "console.error('setup-stderr')",
+  "writeFileSync('setup-marker.txt', JSON.stringify({ cwd: process.cwd(), brief: existsSync('shadow-docs/changes/sample/brief.md') }))",
+].join('\n') + '\n'
+const SETUP_FAIL = [
+  "console.log('setup-fail-stdout')",
+  "console.error('setup-fail-stderr')",
+  'process.exit(7)',
+].join('\n') + '\n'
+function addSetupFile(root, name, content) {
+  writeFileSync(join(root, name), content)
+  execFileSync('git', ['add', '--', name], { cwd: root })
+  execFileSync('git', ['commit', '-qm', `test: add ${name}`], { cwd: root })
+}
 
 test('worktree: relocates an uncommitted brief so the workspace owns the single copy', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  const exec = run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.path, wt)
+  assert.equal(planned.data.setup, null)
+  assert.equal(planned.data.nextStep, 'worktree execute --name sample --confirm')
+  assert.equal(existsSync(wtRoot(root)), false, 'plan must not create the worktree root')
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
   assert.equal(exec.status, 0, exec.stderr)
   assert.equal(JSON.parse(exec.stdout).data.relocated, true, 'an uncommitted brief must be relocated')
   assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), false, 'primary checkout must not keep a second copy')
   const b = briefOf(wt, 'sample')
   assert.equal(b.branch, 'feat/sample'); assert.equal(b.workflow.worktree, wt); assert.equal(b.status, 'branched')
   // I3 可发现性：在归属树里按 name 的命令可解析；跨树的 worktree 域也能定位
-  assert.equal(run(['task', 'list', '--name', 'sample', '--json'], wt, WT_HOME()).status, 0)
-  const insp = run(['worktree', 'inspect', '--name', 'sample', '--json'], root, WT_HOME())
+  assert.equal(run(['task', 'list', '--name', 'sample', '--json'], wt, env).status, 0)
+  const insp = run(['worktree', 'inspect', '--name', 'sample', '--json'], root, env)
   assert.equal(insp.status, 0, insp.stderr)
   assert.equal(JSON.parse(insp.stdout).data.recommendation, 'reuse')
 })
 
 test('worktree: remove relocates the uncommitted brief back and never treats it as dirty', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME()).status, 0)
-  const planned = run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, WT_HOME())
-  assert.equal(planned.status, 0, planned.stderr)
-  assert.equal(JSON.parse(planned.stdout).data.dirty, false, 'the brief itself is a CLI carrier, not user work')
-  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, WT_HOME())
-  assert.equal(removed.status, 0, removed.stderr)
-  assert.equal(JSON.parse(removed.stdout).data.relocatedBack, true)
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env).status, 0)
+  const planned = worktreeOk(run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.mode, 'change')
+  assert.equal(planned.data.dirty, false, 'the brief itself is a CLI carrier, not user work')
+  assert.equal(planned.data.nextStep, 'worktree remove execute --name sample --confirm')
+  const removed = worktreeOk(run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, env))
+  assert.equal(removed.data.relocatedBack, true)
   assert.equal(existsSync(wt), false, 'workspace removed')
   const b = briefOf(root, 'sample')
   assert.equal(b.workflow.worktree, null, 'ownership returns to the primary checkout')
 })
 
 test('worktree: user work in the workspace still blocks removal with WORKTREE_DIRTY', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME()).status, 0)
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env).status, 0)
   writeFileSync(join(wt, 'lib-new-file.js'), 'export const x = 1\n')
-  run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, WT_HOME())
-  const replanned = JSON.parse(run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, WT_HOME()).stdout)
+  run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, env)
+  const replanned = worktreeOk(run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, env))
   assert.equal(replanned.data.dirty, true, '真实用户改动仍必须判脏——载体豁免不得放水')
-  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, WT_HOME())
-  assert.equal(removed.status, 1)
-  assert.equal(JSON.parse(removed.stdout).error.code, 'WORKTREE_DIRTY', 'carrier exemption must not weaken the real dirty gate')
+  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
+  worktreeError(removed, 'WORKTREE_DIRTY')
+  assert.equal(existsSync(wt), true)
 })
 
 test('worktree: a tracked brief is left in place — steady state unchanged', () => {
-  const root = fixture()
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
   // 稳态要真实造出来：先提交 brief，未跟踪态才不是「已入库的 change」
   execFileSync('git', ['add', '--', 'shadow-docs/changes/sample/brief.md'], { cwd: root })
   execFileSync('git', ['commit', '-qm', 'docs(shadow): track the sample brief'], { cwd: root })
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  const exec = run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
   assert.equal(exec.status, 0, exec.stderr)
   assert.equal(JSON.parse(exec.stdout).data.relocated, false, 'tracked briefs must not move — zero regression surface')
   assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), true)
+  assert.equal(existsSync(join(wt, 'README.md')), true)
 })
 
 test('worktree: execute creates a new worktree with derived branch and writes back the brief', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  const planned = run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  assert.equal(planned.status, 0, planned.stderr)
-  const exec = run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  writeFileSync(join(root, '.gitignore'), 'node_modules/\n')
+  execFileSync('git', ['add', '--', '.gitignore'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'chore: ignore deps'], { cwd: root })
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.path, wt)
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
   assert.equal(exec.status, 0, exec.stderr)
   const body = JSON.parse(exec.stdout).data
+  assert.equal(body.mode, 'change')
   assert.equal(body.branch, 'feat/sample')
+  assert.equal(body.setupExecuted, false)
   assert.equal(existsSync(join(wt, 'README.md')), true, 'worktree checkout must contain repo files')
-  assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), 'feat/sample')
+  assert.equal(gitText(wt, ['branch', '--show-current']), 'feat/sample')
   // fixture 的 brief 未跟踪：迁移后唯一真相在工作树里（I1/I2），主树不应留副本
   assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), false, 'relocated: no second copy in the primary checkout')
   const b = briefOf(wt, 'sample')
   assert.equal(b.branch, 'feat/sample')
   assert.equal(b.workflow.worktree, wt)
   assert.equal(b.status, 'branched')
+  // .worktree 自忽略，不产生主树未跟踪噪声，也不改受控 .gitignore
+  assert.equal(readFileSync(join(wtRoot(root), '.gitignore'), 'utf8').trim(), '*')
+  assert.equal(readFileSync(join(root, '.gitignore'), 'utf8'), 'node_modules/\n')
+  assert.equal(gitText(root, ['status', '--porcelain']), '')
 })
 
 test('worktree: execute mounts an existing branch', () => {
-  const root = fixture()
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
   execFileSync('git', ['branch', 'feat/sample'], { cwd: root })
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  const exec = run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
   assert.equal(exec.status, 0, exec.stderr)
+  assert.equal(JSON.parse(exec.stdout).data.mounted, true)
   assert.equal(existsSync(join(wt, 'README.md')), true)
-  assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), 'feat/sample')
+  assert.equal(gitText(wt, ['branch', '--show-current']), 'feat/sample')
 })
 
-test('worktree: execute on a taken non-empty path reports WORKTREE_PATH_TAKEN', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-'))
+test('worktree: execute on a taken target reports WORKTREE_PATH_TAKEN', () => {
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  mkdirSync(wt, { recursive: true })
   writeFileSync(join(wt, 'busy.txt'), 'occupied\n')
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  const exec = run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
-  assert.equal(exec.status, 1)
-  assert.equal(JSON.parse(exec.stdout).error.code, 'WORKTREE_PATH_TAKEN')
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.taken, true)
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
+  worktreeError(exec, 'WORKTREE_PATH_TAKEN')
+  assert.equal(existsSync(join(wt, 'busy.txt')), true)
 })
 
 test('worktree: remove deletes a clean worktree and clears the brief field', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME()).status, 0)
-  const planned = run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, WT_HOME())
-  assert.equal(planned.status, 0, planned.stderr)
-  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, WT_HOME())
-  assert.equal(removed.status, 0, removed.stderr)
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env).status, 0)
+  const planned = worktreeOk(run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, env))
+  const removed = worktreeOk(run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, env))
+  assert.equal(removed.data.removed, true)
   assert.equal(existsSync(wt), false)
-  const b = JSON.parse(readFileSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md'), 'utf8').match(/---\n([\s\S]*?)\n---/)[1])
+  const b = briefOf(root, 'sample')
   assert.equal(b.workflow.worktree, null)
+  assert.equal(existsSync(join(wtRoot(root), '.gitignore')), true)
 })
 
 test('worktree: remove refuses a dirty worktree with WORKTREE_DIRTY', () => {
-  const root = fixture()
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME())
-  run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME())
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  worktreeOk(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env))
   writeFileSync(join(wt, 'dirt.txt'), 'dirty\n')
-  run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, WT_HOME())
-  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, WT_HOME())
-  assert.equal(removed.status, 1)
-  assert.equal(JSON.parse(removed.stdout).error.code, 'WORKTREE_DIRTY')
+  run(['worktree', 'remove', 'plan', '--name', 'sample', '--json'], root, env)
+  const removed = run(['worktree', 'remove', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
+  worktreeError(removed, 'WORKTREE_DIRTY')
   assert.equal(existsSync(wt), true)
+})
+
+test('worktree: linked checkout resolves change and task targets under the main root', () => {
+  const root = fixture(); const env = WT_HOME(); const head = headOf(root)
+  const linked = mkdtempSync(join(tmpdir(), 'wt-linked-')); rmSync(linked, { recursive: true, force: true })
+  execFileSync('git', ['worktree', 'add', '-b', 'linked-base', linked, 'HEAD'], { cwd: root })
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], linked, env))
+  assert.equal(planned.data.path, changeWt(root))
+  const taskPlan = worktreeOk(run(['worktree', 'plan', '--task', 'task-x', '--base', head, '--json'], linked, env))
+  assert.equal(taskPlan.data.path, taskWt(root, 'task-x'))
+  assert.equal(existsSync(wtRoot(root)), false)
+  assert.equal(existsSync(join(linked, '.worktree')), false)
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], linked, env)
+  assert.equal(exec.status, 0, exec.stderr)
+  const wt = changeWt(root)
+  assert.equal(existsSync(join(wt, 'README.md')), true)
+  assert.equal(existsSync(join(linked, '.worktree')), false, 'must not nest under the linked checkout')
+  assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), false)
+  assert.equal(briefOf(wt, 'sample').workflow.worktree, wt)
+  assert.equal(gitText(root, ['status', '--porcelain']), '')
+})
+
+test('worktree: rejects --path, invalid targets and unsafe task ids without side effects', () => {
+  const root = fixture(); const env = WT_HOME(); const head = headOf(root)
+  const invalidCases = [
+    ['worktree', 'plan'],
+    ['worktree', 'plan', '--task', 'task-1'],
+    ['worktree', 'plan', '--base', head],
+    ['worktree', 'plan', '--name', 'sample', '--base', head],
+    ['worktree', 'plan', '--name', 'sample', '--task', 'task-1', '--base', head],
+    ['worktree', 'plan', '--name', 'sample', '--path', join(root, 'legacy-wt')],
+    ['worktree', 'plan', '--task', '../escape', '--base', head],
+    ['worktree', 'plan', '--task', 'a/b', '--base', head],
+    ['worktree', 'plan', '--task', 'a\\b', '--base', head],
+    ['worktree', 'plan', '--task', '..', '--base', head],
+    ['worktree', 'plan', '--task', 'task-1', '--base', 'no-such-commit'],
+  ]
+  for (const args of invalidCases) worktreeError(run([...args, '--json'], root, env), 'WORKTREE_TARGET_INVALID')
+  assert.equal(existsSync(wtRoot(root)), false)
+  const legacy = join(root, 'legacy-wt')
+  worktreeError(run(['worktree', 'execute', '--name', 'sample', '--path', legacy, '--confirm', '--json'], root, env), 'WORKTREE_TARGET_INVALID')
+  assert.equal(existsSync(legacy), false)
+  assert.equal(existsSync(wtRoot(root)), false)
+  worktreeError(run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--json'], root, env), 'CONFIRMATION_REQUIRED', 2)
+  assert.equal(briefOf(root, 'sample').status, 'draft')
+})
+
+test('worktree: task plan is read-only and execute requires its explicit plan hash', () => {
+  const root = fixture(); const env = WT_HOME(); const head = headOf(root); const wt = taskWt(root, 'task-1')
+  const planned = worktreeOk(run(['worktree', 'plan', '--task', 'task-1', '--base', head, '--json'], root, env))
+  assert.equal(planned.command, 'worktree.plan')
+  assert.equal(planned.data.mode, 'task')
+  assert.equal(planned.data.task, 'task-1')
+  assert.equal(planned.data.base, head)
+  assert.equal(planned.data.branch, 'tdd/task-1')
+  assert.equal(planned.data.path, wt)
+  assert.equal(planned.data.setup, null)
+  assert.equal(planned.data.nextStep, `worktree execute --task task-1 --base ${head} --plan-hash ${planned.planHash} --confirm`)
+  assert.equal(existsSync(wtRoot(root)), false)
+  worktreeError(run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--confirm', '--json'], root, env), 'PLAN_HASH_REQUIRED', 2)
+  worktreeError(run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--plan-hash', '0'.repeat(64), '--confirm', '--json'], root, env), 'PLAN_HASH_INVALID')
+  assert.equal(existsSync(wtRoot(root)), false)
+  const exec = run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--plan-hash', planned.planHash, '--confirm', '--json'], root, env)
+  assert.equal(exec.status, 0, exec.stderr)
+  const out = JSON.parse(exec.stdout)
+  assert.equal(out.command, 'worktree.execute')
+  assert.equal(out.data.mode, 'task')
+  assert.equal(out.data.path, wt)
+  assert.equal(out.data.branch, 'tdd/task-1')
+  assert.equal(out.data.setupExecuted, false)
+  assert.equal(existsSync(join(wt, 'README.md')), true)
+  assert.equal(gitText(wt, ['branch', '--show-current']), 'tdd/task-1')
+  assert.equal(gitText(wt, ['rev-parse', 'HEAD']), head)
+  assert.equal(existsSync(join(wt, 'shadow-docs', 'changes', 'sample', 'brief.md')), false, 'task mode never moves or writes a brief')
+  assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), true)
+  assert.equal(readFileSync(join(wtRoot(root), '.gitignore'), 'utf8').trim(), '*')
+  assert.doesNotMatch(gitText(root, ['status', '--porcelain']), /\.worktree/, 'main checkout has no .worktree noise')
+})
+
+test('worktree: setup is project-only, validated and runs after brief relocation', () => {
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  addSetupFile(root, 'setup.mjs', SETUP_OK)
+  withProjectConfig(root, { worktree: { setup: 'node setup.mjs' } })
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.setup, 'node setup.mjs')
+  assert.equal(existsSync(wtRoot(root)), false)
+  assert.equal(existsSync(join(root, 'setup-marker.txt')), false)
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
+  assert.equal(exec.status, 0, exec.stderr)
+  const out = JSON.parse(exec.stdout)
+  assert.equal(out.data.setupExecuted, true)
+  assert.equal(out.data.path, wt)
+  assert.equal(exec.stdout.trim().split(/\r?\n/).length, 1, 'setup output must not pollute stdout')
+  assert.match(exec.stderr, /setup-stdout/)
+  assert.match(exec.stderr, /setup-stderr/)
+  const marker = JSON.parse(readFileSync(join(wt, 'setup-marker.txt'), 'utf8'))
+  assert.equal(marker.brief, true, 'change setup runs only after the brief has been relocated')
+  assert.equal(realpathSync.native(marker.cwd), realpathSync.native(wt))
+
+  const userRoot = fixture(); const userEnv = fakeHomeWithConfig({ worktree: { setup: 'node setup.mjs' } }); const userHead = headOf(userRoot)
+  addSetupFile(userRoot, 'setup.mjs', SETUP_OK)
+  const userHead2 = headOf(userRoot)
+  const up = worktreeOk(run(['worktree', 'plan', '--task', 'task-user', '--base', userHead2, '--json'], userRoot, userEnv))
+  assert.equal(up.data.setup, null, 'user-level worktree.setup is ignored')
+  const ue = run(['worktree', 'execute', '--task', 'task-user', '--base', userHead2, '--plan-hash', up.planHash, '--confirm', '--json'], userRoot, userEnv)
+  assert.equal(ue.status, 0, ue.stderr)
+  assert.equal(JSON.parse(ue.stdout).data.setupExecuted, false)
+  assert.equal(existsSync(join(taskWt(userRoot, 'task-user'), 'setup-marker.txt')), false)
+  assert.notEqual(userHead, userHead2, 'sanity: setup file was committed')
+
+  const badRoot = fixture(); const badHead = headOf(badRoot)
+  withProjectConfig(badRoot, { worktree: { setup: '   ' } })
+  worktreeError(run(['worktree', 'plan', '--task', 'task-1', '--base', badHead, '--json'], badRoot, WT_HOME()), 'CONFIG_INVALID')
+  assert.equal(existsSync(wtRoot(badRoot)), false)
+  withProjectConfig(badRoot, { worktree: { setup: 42 } })
+  worktreeError(run(['worktree', 'plan', '--task', 'task-1', '--base', badHead, '--json'], badRoot, WT_HOME()), 'CONFIG_INVALID')
+  assert.equal(existsSync(wtRoot(badRoot)), false)
+})
+
+test('worktree: task plan hash binds target and setup config; task setup runs in the task root', () => {
+  const root = fixture(); const env = WT_HOME(); const wt = taskWt(root, 'task-1')
+  addSetupFile(root, 'setup.mjs', SETUP_OK)
+  const head = headOf(root)
+  withProjectConfig(root, { worktree: { setup: 'node setup.mjs' } })
+  const planned = worktreeOk(run(['worktree', 'plan', '--task', 'task-1', '--base', head, '--json'], root, env))
+  assert.equal(planned.data.setup, 'node setup.mjs')
+  worktreeError(run(['worktree', 'execute', '--task', 'task-2', '--base', head, '--plan-hash', planned.planHash, '--confirm', '--json'], root, env), 'PLAN_HASH_INVALID')
+  assert.equal(existsSync(wtRoot(root)), false)
+  withProjectConfig(root, { worktree: { setup: 'node setup.mjs --changed' } })
+  worktreeError(run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--plan-hash', planned.planHash, '--confirm', '--json'], root, env), 'PLAN_HASH_INVALID')
+  assert.equal(existsSync(wtRoot(root)), false, 'config drift must reject before creating any directory')
+  const replanned = worktreeOk(run(['worktree', 'plan', '--task', 'task-1', '--base', head, '--json'], root, env))
+  assert.notEqual(replanned.planHash, planned.planHash)
+  assert.equal(replanned.data.setup, 'node setup.mjs --changed')
+  const exec = run(['worktree', 'execute', '--task', 'task-1', '--base', head, '--plan-hash', replanned.planHash, '--confirm', '--json'], root, env)
+  assert.equal(exec.status, 0, exec.stderr)
+  assert.equal(JSON.parse(exec.stdout).data.setupExecuted, true)
+  const marker = JSON.parse(readFileSync(join(wt, 'setup-marker.txt'), 'utf8'))
+  assert.equal(marker.brief, false, 'task worktree contains no brief')
+  assert.equal(realpathSync.native(marker.cwd), realpathSync.native(wt))
+  assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), true)
+})
+
+test('worktree: setup failure keeps worktree, branch and relocated brief with actionable error', () => {
+  const root = fixture(); const env = WT_HOME(); const wt = changeWt(root)
+  addSetupFile(root, 'setup-fail.mjs', SETUP_FAIL)
+  withProjectConfig(root, { worktree: { setup: 'node setup-fail.mjs' } })
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.path, wt)
+  const exec = run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env)
+  const error = worktreeError(exec, 'WORKTREE_SETUP_FAILED')
+  assert.ok(error.message.includes(wt), 'error names the target path')
+  assert.ok(error.message.includes('node setup-fail.mjs'), 'error names the command')
+  assert.match(error.message, /exit 7|exit code 7|\(7\)/)
+  assert.match(exec.stderr, /setup-fail-stdout/)
+  assert.match(exec.stderr, /setup-fail-stderr/)
+  assert.equal(existsSync(join(wt, 'README.md')), true)
+  assert.notEqual(gitText(root, ['branch', '--list', 'feat/sample']), '')
+  assert.equal(gitText(wt, ['branch', '--show-current']), 'feat/sample')
+  const b = briefOf(wt, 'sample')
+  assert.equal(b.branch, 'feat/sample')
+  assert.equal(b.workflow.worktree, wt)
+  assert.equal(b.status, 'branched')
+  assert.equal(existsSync(join(root, 'shadow-docs', 'changes', 'sample', 'brief.md')), false)
+  assert.equal(readFileSync(join(wtRoot(root), '.gitignore'), 'utf8').trim(), '*')
+})
+
+test('worktree: task cleanup removes only registered .worktree/wt-* tasks and their branches', () => {
+  const root = fixture(); const env = WT_HOME(); const head = headOf(root); const changeDir = changeWt(root)
+  worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  worktreeOk(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env))
+  assert.equal(existsSync(join(changeDir, 'shadow-docs', 'changes', 'sample', 'brief.md')), true)
+  mkdirSync(join(root, '.tdd'), { recursive: true })
+  writeFileSync(join(root, '.tdd', 'ledger.txt'), 'ledger\n')
+  const old = join(root, '.tdd', 'wt-old')
+  execFileSync('git', ['worktree', 'add', '-b', 'tdd/old', old, 'HEAD'], { cwd: root })
+  for (const t of ['task-1', 'task-2', 'task-3']) createTaskWt(root, t, head, env)
+
+  const one = worktreeOk(run(['worktree', 'remove', 'plan', '--task', 'task-1', '--json'], root, env))
+  assert.equal(one.data.mode, 'task')
+  assert.deepEqual(one.data.targets, [{ task: 'task-1', path: taskWt(root, 'task-1'), branch: 'tdd/task-1' }])
+  assert.equal(one.data.nextStep, `worktree remove execute --task task-1 --plan-hash ${one.planHash} --confirm`)
+  assert.equal(existsSync(taskWt(root, 'task-1')), true, 'plan does not remove')
+  const oneDone = worktreeOk(run(['worktree', 'remove', 'execute', '--task', 'task-1', '--plan-hash', one.planHash, '--confirm', '--json'], root, env))
+  assert.deepEqual(oneDone.data.removed, [{ task: 'task-1', path: taskWt(root, 'task-1'), branch: 'tdd/task-1' }])
+  assert.equal(existsSync(taskWt(root, 'task-1')), false)
+  assert.equal(gitText(root, ['branch', '--list', 'tdd/task-1']), '')
+
+  const none = worktreeOk(run(['worktree', 'remove', 'plan', '--task', 'task-404', '--json'], root, env))
+  assert.deepEqual(none.data.targets, [])
+  const noneDone = worktreeOk(run(['worktree', 'remove', 'execute', '--task', 'task-404', '--plan-hash', none.planHash, '--confirm', '--json'], root, env))
+  assert.deepEqual(noneDone.data.removed, [])
+
+  const all = worktreeOk(run(['worktree', 'remove', 'plan', '--all-tasks', '--json'], root, env))
+  assert.equal(all.data.mode, 'all-tasks')
+  assert.deepEqual(all.data.targets.map(t => t.task), ['task-2', 'task-3'])
+  assert.equal(all.data.nextStep, `worktree remove execute --all-tasks --plan-hash ${all.planHash} --confirm`)
+  createTaskWt(root, 'task-4', head, env)
+  worktreeError(run(['worktree', 'remove', 'execute', '--all-tasks', '--plan-hash', all.planHash, '--confirm', '--json'], root, env), 'PLAN_HASH_INVALID')
+  assert.equal(existsSync(taskWt(root, 'task-2')), true)
+  const all2 = worktreeOk(run(['worktree', 'remove', 'plan', '--all-tasks', '--json'], root, env))
+  assert.deepEqual(all2.data.targets.map(t => t.task), ['task-2', 'task-3', 'task-4'])
+  worktreeError(run(['worktree', 'remove', 'execute', '--all-tasks', '--plan-hash', all2.planHash, '--json'], root, env), 'CONFIRMATION_REQUIRED', 2)
+  assert.equal(existsSync(taskWt(root, 'task-2')), true)
+  const allDone = worktreeOk(run(['worktree', 'remove', 'execute', '--all-tasks', '--plan-hash', all2.planHash, '--confirm', '--json'], root, env))
+  assert.deepEqual(allDone.data.removed.map(t => t.task), ['task-2', 'task-3', 'task-4'])
+  for (const t of ['task-2', 'task-3', 'task-4']) {
+    assert.equal(existsSync(taskWt(root, t)), false)
+    assert.equal(gitText(root, ['branch', '--list', `tdd/${t}`]), '')
+  }
+  assert.equal(readFileSync(join(wtRoot(root), '.gitignore'), 'utf8').trim(), '*')
+  assert.equal(existsSync(join(changeDir, 'README.md')), true)
+  assert.equal(existsSync(join(changeDir, 'shadow-docs', 'changes', 'sample', 'brief.md')), true)
+  assert.equal(readFileSync(join(root, '.tdd', 'ledger.txt'), 'utf8'), 'ledger\n')
+  assert.equal(existsSync(join(old, 'README.md')), true)
+  assert.notEqual(gitText(root, ['branch', '--list', 'tdd/old']), '')
+  assert.equal(briefOf(changeDir, 'sample').status, 'branched')
+})
+
+test('worktree: remove rejects mixed/invalid targets and requires confirmation', () => {
+  const root = fixture(); const env = WT_HOME()
+  for (const args of [
+    ['worktree', 'remove', 'plan', '--json'],
+    ['worktree', 'remove', 'plan', '--name', 'sample', '--task', 'task-1', '--json'],
+    ['worktree', 'remove', 'plan', '--task', 'task-1', '--all-tasks', '--json'],
+    ['worktree', 'remove', 'plan', '--name', 'sample', '--path', 'x', '--json'],
+    ['worktree', 'remove', 'plan', '--task', '../x', '--json'],
+  ]) worktreeError(run(args, root, env), 'WORKTREE_TARGET_INVALID')
+  worktreeError(run(['worktree', 'remove', 'execute', '--task', 'task-1', '--json'], root, env), 'CONFIRMATION_REQUIRED', 2)
+  assert.equal(existsSync(wtRoot(root)), false)
 })
 
 // ---------- blog publish 域（收编 blog 仓发布脚本）----------
@@ -1650,15 +1923,15 @@ test('blog publish: help and human layer stay contract-clean', () => {
 })
 
 test('worktree: inspect recommends by rating and reports occupancy', () => {
-  const root = fixture()
+  const root = fixture(); const env = WT_HOME()
   setRating(root, 'L')
-  const bare = JSON.parse(run(['worktree', 'inspect', '--name', 'sample', '--json'], root, WT_HOME()).stdout).data
+  const bare = JSON.parse(run(['worktree', 'inspect', '--name', 'sample', '--json'], root, env).stdout).data
   assert.equal(bare.recommendation, 'create')
-  assert.match(bare.nextStep, /worktree plan --name sample --path/)
-  const wt = mkdtempSync(join(tmpdir(), 'wt-')); rmSync(wt, { recursive: true, force: true })
-  assert.equal(run(['worktree', 'plan', '--name', 'sample', '--path', wt, '--json'], root, WT_HOME()).status, 0)
-  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--path', wt, '--confirm', '--json'], root, WT_HOME()).status, 0)
-  const mine = JSON.parse(run(['worktree', 'inspect', '--name', 'sample', '--json'], root, WT_HOME()).stdout).data
+  assert.equal(bare.nextStep, 'worktree plan --name sample')
+  const planned = worktreeOk(run(['worktree', 'plan', '--name', 'sample', '--json'], root, env))
+  assert.equal(planned.data.path, changeWt(root))
+  assert.equal(run(['worktree', 'execute', '--name', 'sample', '--confirm', '--json'], root, env).status, 0)
+  const mine = JSON.parse(run(['worktree', 'inspect', '--name', 'sample', '--json'], root, env).stdout).data
   // reuse 只依赖"路径已登记且存在"，clean 是附加情报——Windows 上 git status 偶发失败不得否决已有 workspace
   assert.equal(mine.recommendation, 'reuse', JSON.stringify(mine.worktrees))
   const self = mine.worktrees.find(w => w.branch === 'feat/sample')
