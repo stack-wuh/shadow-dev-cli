@@ -4,7 +4,7 @@
   "name": "20261223-feature-worktree-setup-hook",
   "type": "feature",
   "scope": "cli-infrastructure",
-  "status": "reviewed",
+  "status": "published",
   "baseBranch": "main",
   "branch": "feature/20261223-feature-worktree-setup-hook",
   "files": [
@@ -22,8 +22,8 @@
     "repository": "stack-wuh/shadow-dev-cli",
     "issue": 84,
     "issueUrl": "https://github.com/stack-wuh/shadow-dev-cli/issues/84",
-    "pullRequest": null,
-    "pullRequestUrl": null
+    "pullRequest": 85,
+    "pullRequestUrl": "https://github.com/stack-wuh/shadow-dev-cli/pull/85"
   },
   "review": {
     "conclusion": "passed",
@@ -32,7 +32,7 @@
   },
   "workflow": {
     "operation": null,
-    "checkpoint": "issue:84",
+    "checkpoint": "pr:85",
     "planHash": "0fbdc06c6e3a0b7d5cff0c7d1b776c3d1595e99f9a282bd7b96f9edbf9041e96",
     "updatedAt": null,
     "lastError": null,
