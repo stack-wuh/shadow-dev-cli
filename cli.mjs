@@ -56,7 +56,7 @@ const readBrief = (mod, r, o) => (mod.locateBrief ? mod.locateBrief(r, o) : brie
 // 域可导出 present(x) 声明 stdout data 的最小投影（哈希/持久化仍用完整 planData）；缺省恒等
 async function planDomain(c, mod, r, o) {
   const e = plan(c, await mod.planData(r, o))
-  const view = mod.present ? { ...e, data: mod.present(e.data) } : e
+  const view = mod.present ? { ...e, data: mod.present(e.data, { planHash: e.planHash }) } : e
   if (!o.name) return view
   const b = readBrief(mod, r, o)
   b.data.workflow.planHash = e.planHash
