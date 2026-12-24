@@ -4,7 +4,7 @@
   "name": "20261223-feature-worktree-setup-hook",
   "type": "feature",
   "scope": "cli-infrastructure",
-  "status": "published",
+  "status": "archived",
   "baseBranch": "main",
   "branch": "feature/20261223-feature-worktree-setup-hook",
   "files": [
@@ -27,16 +27,16 @@
   },
   "review": {
     "conclusion": "passed",
-    "verifiedCommit": "bcf75142d05b4dd1633f967d655c6b6612f8fc63",
-    "verifiedAt": "2026-12-24T03:30:09.801Z"
+    "verifiedCommit": "e0ad7a2217912f36b7fab58ae5df698374694c3a",
+    "verifiedAt": "2026-12-24T03:57:12.610Z"
   },
   "workflow": {
     "operation": null,
-    "checkpoint": "pr:85",
-    "planHash": "0fbdc06c6e3a0b7d5cff0c7d1b776c3d1595e99f9a282bd7b96f9edbf9041e96",
+    "checkpoint": "merged-pr:85",
+    "planHash": "d43efb0465851d7574ae181083e16cb34c0e284030c85faaf31c42995d8e045b",
     "updatedAt": null,
     "lastError": null,
-    "worktree": "D:\\works\\shadow-dev-cli\\.worktree\\20261223-feature-worktree-setup-hook",
+    "worktree": null,
     "issuePlan": {
       "title": "[feature] worktree 统一收口到 CLI：固定 .worktree 根，并统一准备与清理",
       "titleRaw": null,
@@ -69,7 +69,7 @@
   "knowledge": {
     "action": "新增",
     "target": "shadow-docs/knowledge/worktree-root-and-setup.md",
-    "reason": "合并后重审通过：worktree 固定 .worktree 根、change/task 两种模式、项目层 setup 自动执行与任务清理范围已由 18 项 worktree 定向测试、147 项全量测试与两项 brief 契约门验证，成为 worktree 域长期契约，release 阶段按此候选路径新建卡片并加入 menu 路由。"
+    "reason": "合并后新 HEAD e0ad7a2 重审：树内容与已验证分支 80a9dd6 完全一致；定向 worktree 18/18、两处 brief 契约门 fail=0；任务 7/7 完成；知识卡已随 PR #85 合入并加入 menu 路由。"
   }
 }
 ---

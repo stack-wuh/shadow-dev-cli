@@ -39,3 +39,4 @@
 | 20261103-feature-blog-unpublish | ✅ 完成 | shadow-docs/changes/archive/20261103-feature-blog-unpublish/brief.md |
 | 20261104-chore-release-v1100 | published | shadow-docs/changes/20261104-chore-release-v1100/brief.md |
 | 20261223-feature-provider-routing | ✅ 完成 | shadow-docs/changes/archive/20261223-feature-provider-routing/brief.md |
+| 20261223-feature-worktree-setup-hook | ✅ 完成 | shadow-docs/changes/archive/20261223-feature-worktree-setup-hook/brief.md |
